@@ -1,5 +1,8 @@
 import json
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from typing import cast
+from unittest.mock import ANY, AsyncMock, MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -25,10 +28,10 @@ def api_response(data=None, *, status=200, success=True):
 
 
 @pytest.mark.asyncio
-async def test_disabled_anyrouter_skips_without_using_credentials_or_notifying(browser, monkeypatch, capsys):
+async def test_disabled_anyrouter_skips_without_using_personal_token_or_notifying(browser, monkeypatch, capsys):
 	page, context = browser
 	page.evaluate.return_value = api_response({'checkin_enabled': False})
-	monkeypatch.setenv('ANYROUTER_ACCOUNTS', json.dumps([{'cookies': {'session': 'old-cookie'}, 'api_user': '123'}]))
+	monkeypatch.setenv('ANYROUTER_ACCOUNTS', json.dumps([{'access_token': DUMMY_ACCESS_TOKEN}]))
 	monkeypatch.setattr(checkin, 'load_balance_hash', lambda: None)
 	notify = MagicMock()
 	monkeypatch.setattr(checkin.notify, 'push_message', notify)
@@ -97,7 +100,63 @@ async def test_challenge_page_is_a_failure_instead_of_a_skip(browser):
 	page, _ = browser
 	page.evaluate.return_value = {'status': 200, 'payload': None}
 	success, _, result = await checkin.check_in_account(
-		AccountConfig(cookies={'session': 'old-cookie'}, api_user='123'), 0, AppConfig.load_from_env()
+		AccountConfig(cookies=None, access_token=DUMMY_ACCESS_TOKEN), 0, AppConfig.load_from_env()
 	)
 	assert success is False
 	assert '/api/status' in result['error']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+	('user_id', 'checked_in', 'success'), [(123, True, True), (123, None, False), (321, True, False)]
+)
+async def test_linuxdo_login_requires_verified_account_and_reward(
+	browser, monkeypatch, capsys, user_id, checked_in, success
+):
+	page, context = browser
+	linuxdo_cookie = {'domain': 'connect.linux.do', 'name': 'session', 'value': 'fake-linuxdo-cookie'}
+	monkeypatch.setenv('ANYROUTER_ACCOUNTS', json.dumps([{'api_user': '123'}]))
+	monkeypatch.setenv(
+		'LINUXDO_STORAGE_STATE',
+		json.dumps(
+			{'cookies': [linuxdo_cookie, {'domain': 'anyrouter.top', 'name': 'session', 'value': 'old-cookie'}]}
+		),
+	)
+	accounts = load_accounts_config()
+	assert accounts is not None
+	page.evaluate.side_effect = [
+		api_response({'checkin_enabled': False, 'linuxdo_oauth': True, 'linuxdo_client_id': 'example'}),
+		api_response({'flow_token': 'fake-oauth-flow'}),
+		api_response({'id': 123, 'quota': 500000}),
+	]
+	login = {'access_token': 'fake-login-token', 'user': {'id': user_id}}
+	if checked_in is not None:
+		login['checked_in'] = checked_in
+	callback = SimpleNamespace(status=200, json=AsyncMock(return_value={'success': True, 'data': login}))
+	page.expect_response.return_value.__aenter__.return_value = SimpleNamespace(
+		value=AsyncMock(return_value=callback)()
+	)
+
+	result, _, details = await checkin.check_in_account(accounts[0], 0, AppConfig.load_from_env())
+
+	assert result is success
+	assert details['success'] is success
+	cast(AsyncMock, checkin.launch_login_context).assert_awaited_once_with(
+		ANY, use_proxy=False, storage_state={'cookies': [linuxdo_cookie], 'origins': []}
+	)
+	authorize_url = urlsplit(page.goto.await_args.args[0])
+	assert authorize_url.hostname == 'connect.linux.do'
+	assert parse_qs(authorize_url.query)['state'] == ['fake-oauth-flow']
+	requests = [call.args[1] for call in page.evaluate.await_args_list]
+	assert requests[1]['data'] == {'provider': 'linuxdo', 'intent': 'login'}
+	assert [arg['path'] for arg in requests] == ['/api/status', '/api/oauth/state'] + (
+		['/api/user/self'] if user_id == 123 else []
+	)
+	if user_id == 123:
+		assert requests[-1]['token'] == 'fake-login-token'
+		output = capsys.readouterr().out
+		assert 'login verified via /api/user/self' in output
+		assert 'fake-login-token' not in output
+		if not success:
+			assert 'no check-in confirmation' in details['error']
+	context.close.assert_awaited_once()

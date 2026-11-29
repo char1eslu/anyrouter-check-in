@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from datetime import datetime
+from urllib.parse import urlencode, urlsplit
 
 if hasattr(sys.stdout, 'reconfigure'):
 	sys.stdout.reconfigure(line_buffering=True)
@@ -18,8 +19,11 @@ if hasattr(sys.stderr, 'reconfigure'):
 import httpx
 from cloakbrowser import launch_async
 from dotenv import load_dotenv
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from utils.browser import (
+	LINUXDO_AUTHORIZE_URL,
+	LINUXDO_OAUTH_API_SUFFIX,
 	BrowserLoginResult,
 	decode_browser_storage_state,
 	has_session_cookie,
@@ -450,14 +454,34 @@ async def check_in_anyrouter(
 	origin = 'https://anyrouter.top'
 	context = None
 	before = None
+	token = (account.access_token or '').strip()
+	login = None
+	storage_state = None
 
 	def failure(message: str) -> tuple[bool, dict | None, dict]:
 		print(f'[FAILED] {account_name}: {message}')
 		return False, before, {'success': False, 'error': message}
 
 	try:
+		if not token:
+			if not account.api_user:
+				return failure('AnyRouter Linux.do login requires api_user to verify the account')
+			try:
+				state = decode_browser_storage_state(os.getenv('LINUXDO_STORAGE_STATE', ''))
+			except ValueError as exc:
+				return failure(str(exc))
+			cookies = [
+				cookie
+				for cookie in state['cookies']
+				if cookie['domain'] in ('linux.do', '.linux.do') or cookie['domain'].endswith('.linux.do')
+			]
+			if not cookies:
+				return failure('LINUXDO_STORAGE_STATE contains no Linux.do cookies')
+			# Restoring an AnyRouter session would skip the login that is being checked.
+			storage_state = {'cookies': cookies, 'origins': []}
+
 		settings = load_browser_login_settings(account_name, account.provider, persist_profile=False)
-		context = await launch_login_context(settings, use_proxy=provider.use_proxy)
+		context = await launch_login_context(settings, use_proxy=provider.use_proxy, storage_state=storage_state)
 		page = await context.new_page()
 		await prepare_browser_page(page)
 		await page.goto(
@@ -465,21 +489,25 @@ async def check_in_anyrouter(
 		)
 		await wait_for_waf_ready(page, settings.wait_timeout_ms)
 
-		async def request(path: str, method: str = 'GET', token: str | None = None) -> tuple[int, dict]:
+		async def request(
+			path: str, method: str = 'GET', token: str | None = None, data: dict | None = None
+		) -> tuple[int, dict]:
 			result = await page.evaluate(
-				"""async ({origin, path, method, token}) => {
+				"""async ({origin, path, method, token, data}) => {
 					const url = new URL(path, origin);
 					if (location.origin !== origin || url.origin !== origin) throw new Error('Unexpected origin');
 					const headers = {'Accept': 'application/json'};
 					if (token) headers.Authorization = `Bearer ${token}`;
+					if (data) headers['Content-Type'] = 'application/json';
 					const response = await fetch(url, {
 						method, headers, redirect: 'error', credentials: 'same-origin',
+						body: data ? JSON.stringify(data) : undefined,
 						signal: AbortSignal.timeout(30000)
 					});
 					const payload = await response.json().catch(() => null);
 					return {status: response.status, payload};
 				}""",
-				{'origin': origin, 'path': path, 'method': method, 'token': token},
+				{'origin': origin, 'path': path, 'method': method, 'token': token, 'data': data},
 			)
 			payload = result['payload']
 			return result['status'], payload if isinstance(payload, dict) else {}
@@ -488,17 +516,61 @@ async def check_in_anyrouter(
 		options = payload.get('data')
 		if status != 200 or payload.get('success') is not True or not isinstance(options, dict):
 			return failure(f'Could not read AnyRouter check-in status from /api/status (HTTP {status})')
-		if options.get('checkin_enabled') is False:
-			print(f'[SKIP] {account_name}: AnyRouter disabled check-in (checkin_enabled=false)')
-			return None, None, None
-		if options.get('checkin_enabled') is not True:
-			return failure('AnyRouter /api/status did not specify checkin_enabled')
-		if options.get('turnstile_check') is True:
-			return failure('AnyRouter check-in requires interactive verification')
+		if token:
+			if options.get('checkin_enabled') is False:
+				print(f'[SKIP] {account_name}: AnyRouter disabled check-in (checkin_enabled=false)')
+				return None, None, None
+			if options.get('checkin_enabled') is not True:
+				return failure('AnyRouter /api/status did not specify checkin_enabled')
+			if options.get('turnstile_check') is True:
+				return failure('AnyRouter check-in requires interactive verification')
+		else:
+			client_id = options.get('linuxdo_client_id')
+			if options.get('linuxdo_oauth') is not True or not isinstance(client_id, str) or not client_id:
+				return failure('AnyRouter Linux.do OAuth is not enabled')
 
-		token = (account.access_token or '').strip()
-		if not token:
-			return failure('AnyRouter check-in requires a personal access token in ANYROUTER_ACCOUNTS (access_token)')
+			status, payload = await request('/api/oauth/state', 'POST', data={'provider': 'linuxdo', 'intent': 'login'})
+			flow = payload.get('data')
+			if status != 200 or payload.get('success') is not True or not isinstance(flow, dict):
+				return failure(f'AnyRouter could not start Linux.do OAuth (HTTP {status})')
+			flow_token = flow.get('flow_token')
+			if not isinstance(flow_token, str) or not flow_token:
+				return failure('AnyRouter returned no OAuth flow token')
+
+			query = urlencode({'response_type': 'code', 'client_id': client_id, 'state': flow_token})
+			print(f'[PROCESSING] {account_name}: Starting AnyRouter Linux.do OAuth')
+			try:
+				async with page.expect_response(
+					lambda response: response.url.startswith(f'{origin}{LINUXDO_OAUTH_API_SUFFIX}?'),
+					timeout=settings.wait_timeout_ms,
+				) as callback:
+					await page.goto(
+						f'{LINUXDO_AUTHORIZE_URL}?{query}',
+						wait_until='domcontentloaded',
+						timeout=settings.wait_timeout_ms,
+					)
+				response = await callback.value
+			except PlaywrightTimeoutError:
+				host = urlsplit(page.url).hostname or ''
+				if host == 'linux.do' or host.endswith('.linux.do'):
+					return failure(
+						'Linux.do did not return to AnyRouter; verify the stored login and any pending consent'
+					)
+				return failure('AnyRouter did not receive the Linux.do OAuth callback')
+
+			if response.status != 200:
+				return failure(f'AnyRouter rejected the Linux.do OAuth callback (HTTP {response.status})')
+			payload = await response.json()
+			login = payload.get('data')
+			if payload.get('success') is not True or not isinstance(login, dict):
+				return failure('AnyRouter rejected the Linux.do OAuth callback')
+			access_token = login.get('access_token')
+			user = login.get('user')
+			if not isinstance(access_token, str) or not access_token or not isinstance(user, dict):
+				return failure('AnyRouter Linux.do OAuth did not return a login session')
+			if str(user.get('id')) != str(account.api_user):
+				return failure('AnyRouter Linux.do login does not match the configured api_user')
+			token = access_token
 
 		status, payload = await request(provider.user_info_path, token=token)
 		profile = payload.get('data')
@@ -511,6 +583,13 @@ async def check_in_anyrouter(
 			return failure(f'AnyRouter could not verify the account via /api/user/self (HTTP {status})')
 		if account.api_user and str(profile['id']) != str(account.api_user):
 			return failure('AnyRouter account does not match the configured api_user')
+		if login is not None:
+			print(f'[INFO] {account_name}: AnyRouter Linux.do login verified via /api/user/self')
+			if login.get('checked_in') is not True:
+				return failure('AnyRouter Linux.do login returned no check-in confirmation')
+			print(f'[SUCCESS] {account_name}: AnyRouter confirmed check-in in the Linux.do OAuth callback')
+			return True, None, user_balance(profile)
+
 		before = user_balance(profile)
 
 		assert provider.sign_in_path is not None

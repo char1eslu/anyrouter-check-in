@@ -13,7 +13,7 @@
 
 **维护开源不易，如果本项目帮助到了你，请帮忙点个 Star，谢谢!**
 
-AnyRouter 主站的签到可用性和奖励以站点设置为准。主站返回 `checkin_enabled: false` 时，任务会记录为跳过。
+AnyRouter 主站支持通过 Linux.do 登录核验签到。站点的 `checkin_enabled` 只控制独立签到接口。登录签到以站点返回的签到状态为准。
 
 ## 功能特性
 
@@ -30,7 +30,9 @@ AnyRouter 主站的签到可用性和奖励以站点设置为准。主站返回 
 
 ### 2. 获取账号信息
 
-AnyRouter 主站开放签到时，从站点的「安全与访问」获取个人访问令牌，授予读取个人资料（`profile:read`）和写入钱包（`wallet:write`）权限。将令牌的原始值放入 GitHub Environment Secret `ANYROUTER_ACCOUNTS` 的 `access_token` 字段。
+AnyRouter 主站使用已绑定的 Linux.do 账号。将 AnyRouter 的用户 ID 填入 `api_user`，并按下文设置 `LINUXDO_STORAGE_STATE`。
+
+若使用主站的独立签到接口，从站点的「安全与访问」获取个人访问令牌，授予读取个人资料（`profile:read`）和写入钱包（`wallet:write`）权限，并将令牌填入 `access_token`。
 
 AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方式以各站点配置为准。
 
@@ -52,7 +54,7 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 [
   {
     "name": "AnyRouter 主账号",
-    "access_token": "<个人访问令牌>"
+    "api_user": "<AnyRouter 用户 ID>"
   },
   {
     "name": "备用账号",
@@ -65,10 +67,10 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 
 **字段说明**：
 
-- `access_token`：AnyRouter 主站个人访问令牌。站点关闭签到期间可保留原有账号配置，任务仍会报告跳过
+- `access_token`：AnyRouter 主站独立签到接口使用的个人访问令牌。站点关闭独立签到时，该账号会被记为跳过
 - `email` + `password`：AgentRouter 等服务商的浏览器登录方式
 - `cookies`：用于仍支持 Cookie 认证的自定义服务商
-- `api_user`：Cookie 认证时用于请求头 `new-api-user`。AnyRouter 主站可选，用于核对令牌对应的账号
+- `api_user`：AnyRouter 主站用于核对 Linux.do 登录后的身份，独立签到接口使用个人访问令牌时可选。Cookie 认证时用于请求头 `new-api-user`
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 - `auth_type` (可选)：AgentRouter 使用 Linux.do 授权登录时填写 `linuxdo_oauth`
@@ -79,10 +81,9 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-### AgentRouter 使用 Linux.do OAuth 签到
+### 配置 Linux.do 登录态
 
-AgentRouter 的签到由重新登录触发。没有 AgentRouter 账号密码时，可以让 Action 使用一次性导出的
-Linux.do 浏览器登录态执行：退出 AgentRouter -> Linux.do 授权 -> OAuth 回调 -> 验证签到结果。
+GitHub Actions 可复用导出的 Linux.do 登录态。AnyRouter 主站按上文配置 `api_user`。AgentRouter 的签到由重新登录触发，账号配置见第 4 步。
 
 1. 在本地安装依赖和 CloakBrowser：
 
@@ -145,7 +146,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 
 - 可以在 Actions 页面查看详细的运行日志
 - 任一账号签到成功或全部账号因站点关闭签到而跳过时，工作流正常结束。签到成功和跳过单独计数
-- AnyRouter 主站返回 401 时，核对个人访问令牌是否仍然有效。返回 403 时，核对令牌权限
+- AnyRouter 主站的 Linux.do 登录超时时，检查 `LINUXDO_STORAGE_STATE` 是否过期，以及 Linux.do 是否在等待授权确认。独立签到接口返回 401 或 403 时，检查个人访问令牌的有效期和权限
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
@@ -157,7 +158,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 ```json
 [
   {
-    "access_token": "<个人访问令牌>"
+    "api_user": "<AnyRouter 用户 ID>"
   }
 ]
 ```
@@ -171,7 +172,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "access_token": "<个人访问令牌>"
+    "api_user": "<AnyRouter 用户 ID>"
   },
   {
     "name": "AgentRouter 备用",
@@ -259,7 +260,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 **内置配置说明**：
 
 - `anyrouter`：
-  - 在浏览器中读取 `/api/status`。主站开放签到时，使用个人访问令牌调用 `/api/user/checkin`
+  - 默认用 Linux.do 登录并核对账号及签到结果。配置 `access_token` 时，在主站开放独立签到后调用 `/api/user/checkin`
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（没有独立签到接口；使用 `linuxdo_oauth` 或邮箱密码重新登录触发签到）

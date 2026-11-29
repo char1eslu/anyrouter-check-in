@@ -228,7 +228,12 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} access_token must be a nonempty string for anyrouter')
 				return None
 			has_login = account_dict.get('email') and account_dict.get('password')
-			has_auth = has_login or access_token or auth_type == 'linuxdo_oauth'
+			has_auth = (
+				has_login
+				or access_token
+				or auth_type == 'linuxdo_oauth'
+				or (provider == 'anyrouter' and account_dict.get('api_user'))
+			)
 			if not has_auth and 'api_user' not in account_dict:
 				print(f'ERROR: Account {i + 1} is missing api_user for cookie authentication')
 				return None
