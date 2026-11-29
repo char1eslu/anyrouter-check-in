@@ -13,7 +13,7 @@
 
 **维护开源不易，如果本项目帮助到了你，请帮忙点个 Star，谢谢!**
 
-用于 Claude Code 中转站 Any Router 网站多账号每日签到，一次 $25，限时注册即送 100 美金，[点击这里注册](https://anyrouter.top/register?aff=gSsN)。业界良心，支持 Claude Sonnet 4.5、GPT-5-Codex、Claude Code 百万上下文（使用 `/model sonnet[1m]` 开启），`gemini-2.5-pro` 模型。
+AnyRouter 主站的签到可用性和奖励以站点设置为准。主站返回 `checkin_enabled: false` 时，任务会记录为跳过。
 
 ## 功能特性
 
@@ -30,23 +30,9 @@
 
 ### 2. 获取账号信息
 
-对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
+AnyRouter 主站开放签到时，从站点的「安全与访问」获取个人访问令牌，授予读取个人资料（`profile:read`）和写入钱包（`wallet:write`）权限。将令牌的原始值放入 GitHub Environment Secret `ANYROUTER_ACCOUNTS` 的 `access_token` 字段。
 
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
-
-#### 获取 Cookies：
-
-1. 打开浏览器，访问 https://anyrouter.top/
-2. 登录你的账户
-3. 打开开发者工具 (F12)
-4. 切换到 "Application" 或 "存储" 选项卡
-5. 找到 "Cookies" 选项
-6. 复制所有 cookies
-
-#### 获取 API User：
-
-按照下方图片教程操作获得。
+AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方式以各站点配置为准。
 
 ### 3. 设置 GitHub Environment Secret
 
@@ -65,9 +51,8 @@
 ```json
 [
   {
-    "name": "我的主账号",
-    "email": "account1@example.com",
-    "password": "account1_password"
+    "name": "AnyRouter 主账号",
+    "access_token": "<个人访问令牌>"
   },
   {
     "name": "备用账号",
@@ -80,9 +65,10 @@
 
 **字段说明**：
 
-- `email` + `password`：推荐的浏览器登录方式，登录成功后会自动获取 cookies 与用户标识
-- `cookies`：兼容旧版的 session cookies 登录方式
-- `api_user`：session cookies 登录时用于请求头的 new-api-user 参数；邮箱密码登录可省略
+- `access_token`：AnyRouter 主站个人访问令牌。站点关闭签到期间可保留原有账号配置，任务仍会报告跳过
+- `email` + `password`：AgentRouter 等服务商的浏览器登录方式
+- `cookies`：用于仍支持 Cookie 认证的自定义服务商
+- `api_user`：Cookie 认证时用于请求头 `new-api-user`。AnyRouter 主站可选，用于核对令牌对应的账号
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 - `auth_type` (可选)：AgentRouter 使用 Linux.do 授权登录时填写 `linuxdo_oauth`
@@ -133,16 +119,6 @@ gh secret set LINUXDO_STORAGE_STATE --env production < .linuxdo-storage-state.b6
 
 AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`。Linux.do 登录态过期、触发验证码或要求重新确认授权时，重新执行导出并更新 Secret。不要在公开或不受信任的 PR workflow 中注入该 Secret；调试截图也可能包含登录页面信息。
 
-如果使用 session cookies 登录，接下来获取 cookies 与 api_user 的值。
-
-通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
-
-![获取 cookies](./assets/request-session.png)
-
-通过 F12 工具，切到 Network 面板，可以过滤下，只要 Fetch/XHR，找到带 `New-Api-User`，这个值正常是 5 位数，如果是负数或者个位数，正常是未登录。
-
-![获取 api_user](./assets/request-api-user.png)
-
 ### 5. 启用 GitHub Actions
 
 1. 在你的仓库中，点击 "Actions" 选项卡
@@ -162,36 +138,26 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 
 ## 执行时间
 
-- 脚本每 6 小时执行一次（1. action 无法准确触发，基本延时 1~1.5h；2. 目前观测到 anyrouter 的签到是每 24h 而不是零点就可签到）
+- 脚本每 6 小时触发一次，实际开始时间取决于 GitHub Actions 调度
 - 你也可以随时手动触发签到
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
 - 可以在 Actions 页面查看详细的运行日志
-- 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- 任一账号签到成功或全部账号因站点关闭签到而跳过时，工作流正常结束。签到成功和跳过单独计数
+- AnyRouter 主站返回 401 时，核对个人访问令牌是否仍然有效。返回 403 时，核对令牌权限
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
 
-### 基础配置（向后兼容）
+### AnyRouter 主站
 
-假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
+不指定 `provider` 时默认使用 AnyRouter 主站。
 
 ```json
 [
   {
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
-  },
-  {
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+    "access_token": "<个人访问令牌>"
   }
 ]
 ```
@@ -205,18 +171,12 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
   {
     "name": "AnyRouter 主账号",
     "provider": "anyrouter",
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
+    "access_token": "<个人访问令牌>"
   },
   {
     "name": "AgentRouter 备用",
     "provider": "agentrouter",
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
+    "auth_type": "linuxdo_oauth"
   }
 ]
 ```
@@ -299,8 +259,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 **内置配置说明**：
 
 - `anyrouter`：
-  - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - 在浏览器中读取 `/api/status`。主站开放签到时，使用个人访问令牌调用 `/api/user/checkin`
 - `agentrouter`：
   - `bypass_method: "waf_cookies"`（需要获取 `acw_tc`）
   - `sign_in_path: null`（没有独立签到接口；使用 `linuxdo_oauth` 或邮箱密码重新登录触发签到）

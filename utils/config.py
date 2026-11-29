@@ -5,7 +5,7 @@
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Literal
 
 
@@ -85,8 +85,8 @@ class AppConfig:
 			'anyrouter': ProviderConfig(
 				name='anyrouter',
 				domain='https://anyrouter.top',
-				login_path='/login',
-				sign_in_path='/api/user/sign_in',
+				login_path='/sign-in',
+				sign_in_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
 				bypass_method='waf_cookies',
@@ -156,6 +156,7 @@ class AccountConfig:
 	email: str | None = None
 	password: str | None = None
 	auth_type: Literal['linuxdo_oauth'] | None = None
+	access_token: str | None = field(default=None, repr=False)
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
@@ -171,6 +172,7 @@ class AccountConfig:
 			email=data.get('email'),
 			password=data.get('password'),
 			auth_type=data.get('auth_type'),
+			access_token=data.get('access_token'),
 		)
 
 	def has_login_credentials(self) -> bool:
@@ -210,28 +212,29 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
+			provider = account_dict.get('provider', 'anyrouter')
 			auth_type = account_dict.get('auth_type')
 			if auth_type not in (None, 'linuxdo_oauth'):
 				print(f'ERROR: Account {i + 1} has unsupported auth_type: {auth_type}')
 				return None
-			if auth_type == 'linuxdo_oauth' and account_dict.get('provider', 'anyrouter') != 'agentrouter':
+			if auth_type == 'linuxdo_oauth' and provider != 'agentrouter':
 				print(f'ERROR: Account {i + 1} linuxdo_oauth is only supported for agentrouter')
 				return None
 
-			if 'api_user' not in account_dict:
-				has_login = account_dict.get('email') and account_dict.get('password')
-				if not has_login and auth_type != 'linuxdo_oauth':
-					print(
-						f'ERROR: Account {i + 1} missing required field (api_user) - '
-						'email+password and linuxdo_oauth can omit it'
-					)
-					return None
-
-			has_cookies = 'cookies' in account_dict and account_dict['cookies']
+			access_token = account_dict.get('access_token')
+			if 'access_token' in account_dict and (
+				provider != 'anyrouter' or not isinstance(access_token, str) or not access_token.strip()
+			):
+				print(f'ERROR: Account {i + 1} access_token must be a nonempty string for anyrouter')
+				return None
 			has_login = account_dict.get('email') and account_dict.get('password')
+			has_auth = has_login or access_token or auth_type == 'linuxdo_oauth'
+			if not has_auth and 'api_user' not in account_dict:
+				print(f'ERROR: Account {i + 1} is missing api_user for cookie authentication')
+				return None
 
-			if not has_cookies and not has_login and auth_type != 'linuxdo_oauth':
-				print(f'ERROR: Account {i + 1} must have cookies, email+password, or linuxdo_oauth')
+			if not has_auth and not account_dict.get('cookies'):
+				print(f'ERROR: Account {i + 1} has no authentication configured')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:

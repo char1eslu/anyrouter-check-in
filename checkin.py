@@ -35,7 +35,7 @@ from utils.browser import (
 	verify_browser_login,
 	wait_for_waf_ready,
 )
-from utils.config import AccountConfig, AppConfig, load_accounts_config
+from utils.config import AccountConfig, AppConfig, ProviderConfig, load_accounts_config
 from utils.debug import debug_print, is_debug_enabled
 from utils.notify import notify
 from utils.proxy import get_playwright_proxy, get_proxy_server
@@ -325,6 +325,17 @@ async def login_with_linuxdo(
 		return None
 
 
+def user_balance(profile: dict) -> dict:
+	quota = round(profile.get('quota', 0) / 500000, 2)
+	used = round(profile.get('used_quota', 0) / 500000, 2)
+	return {
+		'success': True,
+		'quota': quota,
+		'used_quota': used,
+		'display': f':money: Current balance: ${quota}, Used: ${used}',
+	}
+
+
 def get_user_info(client, headers, user_info_url: str):
 	"""获取用户信息"""
 	try:
@@ -333,15 +344,7 @@ def get_user_info(client, headers, user_info_url: str):
 		if response.status_code == 200:
 			data = response.json()
 			if data.get('success'):
-				user_data = data.get('data', {})
-				quota = round(user_data.get('quota', 0) / 500000, 2)
-				used_quota = round(user_data.get('used_quota', 0) / 500000, 2)
-				return {
-					'success': True,
-					'quota': quota,
-					'used_quota': used_quota,
-					'display': f':money: Current balance: ${quota}, Used: ${used_quota}',
-				}
+				return user_balance(data.get('data', {}))
 		return {'success': False, 'error': f'Failed to get user info: HTTP {response.status_code}'}
 	except Exception as e:
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
@@ -441,6 +444,103 @@ def format_check_in_notification(detail: dict) -> str:
 	return '\n'.join(lines)
 
 
+async def check_in_anyrouter(
+	account: AccountConfig, account_name: str, provider: ProviderConfig
+) -> tuple[bool | None, dict | None, dict | None]:
+	origin = 'https://anyrouter.top'
+	context = None
+	before = None
+
+	def failure(message: str) -> tuple[bool, dict | None, dict]:
+		print(f'[FAILED] {account_name}: {message}')
+		return False, before, {'success': False, 'error': message}
+
+	try:
+		settings = load_browser_login_settings(account_name, account.provider, persist_profile=False)
+		context = await launch_login_context(settings, use_proxy=provider.use_proxy)
+		page = await context.new_page()
+		await prepare_browser_page(page)
+		await page.goto(
+			f'{origin}{provider.login_path}', wait_until='domcontentloaded', timeout=settings.wait_timeout_ms
+		)
+		await wait_for_waf_ready(page, settings.wait_timeout_ms)
+
+		async def request(path: str, method: str = 'GET', token: str | None = None) -> tuple[int, dict]:
+			result = await page.evaluate(
+				"""async ({origin, path, method, token}) => {
+					const url = new URL(path, origin);
+					if (location.origin !== origin || url.origin !== origin) throw new Error('Unexpected origin');
+					const headers = {'Accept': 'application/json'};
+					if (token) headers.Authorization = `Bearer ${token}`;
+					const response = await fetch(url, {
+						method, headers, redirect: 'error', credentials: 'same-origin',
+						signal: AbortSignal.timeout(30000)
+					});
+					const payload = await response.json().catch(() => null);
+					return {status: response.status, payload};
+				}""",
+				{'origin': origin, 'path': path, 'method': method, 'token': token},
+			)
+			payload = result['payload']
+			return result['status'], payload if isinstance(payload, dict) else {}
+
+		status, payload = await request('/api/status')
+		options = payload.get('data')
+		if status != 200 or payload.get('success') is not True or not isinstance(options, dict):
+			return failure(f'Could not read AnyRouter check-in status from /api/status (HTTP {status})')
+		if options.get('checkin_enabled') is False:
+			print(f'[SKIP] {account_name}: AnyRouter disabled check-in (checkin_enabled=false)')
+			return None, None, None
+		if options.get('checkin_enabled') is not True:
+			return failure('AnyRouter /api/status did not specify checkin_enabled')
+		if options.get('turnstile_check') is True:
+			return failure('AnyRouter check-in requires interactive verification')
+
+		token = (account.access_token or '').strip()
+		if not token:
+			return failure('AnyRouter check-in requires a personal access token in ANYROUTER_ACCOUNTS (access_token)')
+
+		status, payload = await request(provider.user_info_path, token=token)
+		profile = payload.get('data')
+		if (
+			status != 200
+			or payload.get('success') is not True
+			or not isinstance(profile, dict)
+			or not profile.get('id')
+		):
+			return failure(f'AnyRouter could not verify the account via /api/user/self (HTTP {status})')
+		if account.api_user and str(profile['id']) != str(account.api_user):
+			return failure('AnyRouter account does not match the configured api_user')
+		before = user_balance(profile)
+
+		assert provider.sign_in_path is not None
+		status, payload = await request(provider.sign_in_path, 'POST', token)
+		message = str(payload.get('message') or '').lower()
+		already_checked = any(
+			word in message for word in ('already checked in', '已签到', '已经签到', '已簽到', '已經簽到')
+		)
+		if status != 200 or (payload.get('success') is not True and not already_checked):
+			return failure(f'AnyRouter check-in did not succeed (HTTP {status})')
+		print(f'[SUCCESS] {account_name}: {"Already checked in today" if already_checked else "Check-in successful!"}')
+
+		try:
+			status, payload = await request(provider.user_info_path, token=token)
+			profile = payload.get('data')
+			if status == 200 and payload.get('success') is True and isinstance(profile, dict):
+				return True, before, user_balance(profile)
+		except Exception as exc:
+			print(f'[WARN] {account_name}: Post-check-in balance unavailable ({type(exc).__name__})')
+		return True, before, None
+	except Exception as exc:
+		return failure(f'AnyRouter browser request failed ({type(exc).__name__})')
+	finally:
+		if context is not None:
+			try:
+				await context.close()
+			except Exception as exc:
+				print(f'[WARN] {account_name}: Browser close failed ({type(exc).__name__})')
+
+
 async def check_in_account(account: AccountConfig, account_index: int, app_config: AppConfig):
 	"""为单个账号执行签到操作"""
 	account_name = account.get_display_name(account_index)
@@ -452,6 +552,13 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		return False, None, None
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
+
+	if (
+		account.provider == 'anyrouter'
+		and provider_config.domain.rstrip('/') == 'https://anyrouter.top'
+		and provider_config.needs_manual_check_in()
+	):
+		return await check_in_anyrouter(account, account_name, provider_config)
 
 	# 显式认证方式优先
 	all_cookies = None
@@ -630,6 +737,7 @@ async def main():
 	last_balance_hash = load_balance_hash()
 
 	success_count = 0
+	skipped_count = 0
 	total_count = len(accounts)
 	notification_content = []
 	current_balances = {}
@@ -641,6 +749,9 @@ async def main():
 		account_key = f'account_{i + 1}'
 		try:
 			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
+			if success is None:
+				skipped_count += 1
+				continue
 			if success:
 				success_count += 1
 
@@ -724,19 +835,21 @@ async def main():
 	if current_balance_hash:
 		save_balance_hash(current_balance_hash)
 
-	if need_notify and notification_content:
-		summary = [
-			'[STATS] Check-in result statistics:',
-			f'[SUCCESS] Success: {success_count}/{total_count}',
-			f'[FAIL] Failed: {total_count - success_count}/{total_count}',
-		]
+	failed_count = total_count - success_count - skipped_count
+	summary = [
+		'[STATS] Check-in result statistics:',
+		f'[SUCCESS] Success: {success_count}/{total_count}',
+		f'[SKIP] Skipped: {skipped_count}/{total_count}',
+		f'[FAIL] Failed: {failed_count}/{total_count}',
+	]
 
+	if need_notify and notification_content:
 		if success_count == total_count:
 			summary.append('[SUCCESS] All accounts check-in successful!')
 		elif success_count > 0:
 			summary.append('[WARN] Some accounts check-in successful')
 		else:
-			summary.append('[ERROR] All accounts check-in failed')
+			summary.append('[ERROR] All attempted check-ins failed')
 
 		time_info = f'[TIME] Execution time: {datetime.now().strftime("%Y-%m-%d %H:%M:%S")}'
 
@@ -757,9 +870,10 @@ async def main():
 		notify.push_message('AnyRouter Check-in Alert', notify_content, msg_type='text')
 		print('[NOTIFY] Notification sent due to failures or balance changes')
 	else:
-		print('[INFO] All accounts successful and no balance changes detected, notification skipped')
+		print('\n'.join(summary))
+		print('[INFO] No failures or balance changes to notify')
 
-	sys.exit(get_exit_code(success_count))
+	sys.exit(0 if skipped_count == total_count else get_exit_code(success_count))
 
 
 def run_main():
