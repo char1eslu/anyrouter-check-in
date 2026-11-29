@@ -539,12 +539,13 @@ async def check_in_anyrouter(
 
 			query = urlencode({'response_type': 'code', 'client_id': client_id, 'state': flow_token})
 			print(f'[PROCESSING] {account_name}: Starting AnyRouter Linux.do OAuth')
+			authorization_response = None
 			try:
 				async with page.expect_response(
 					lambda response: response.url.startswith(f'{origin}{LINUXDO_OAUTH_API_SUFFIX}?'),
 					timeout=settings.wait_timeout_ms,
 				) as callback:
-					await page.goto(
+					authorization_response = await page.goto(
 						f'{LINUXDO_AUTHORIZE_URL}?{query}',
 						wait_until='domcontentloaded',
 						timeout=settings.wait_timeout_ms,
@@ -553,8 +554,16 @@ async def check_in_anyrouter(
 			except PlaywrightTimeoutError:
 				host = urlsplit(page.url).hostname or ''
 				if host == 'linux.do' or host.endswith('.linux.do'):
+					auth_http_status = authorization_response.status if authorization_response else 'unknown'
+					challenge = bool(
+						authorization_response
+						and await authorization_response.header_value('cf-mitigated') == 'challenge'
+					)
+					login_form = await page.locator('input[type="password"]:visible').count() > 0
+					consent_button = await page.get_by_role('button', name='授权', exact=True).first.is_visible()
 					return failure(
-						'Linux.do did not return to AnyRouter; verify the stored login and any pending consent'
+						f'Linux.do did not return to AnyRouter (HTTP {auth_http_status}, '
+						f'Cloudflare challenge={challenge}, login form={login_form}, consent button={consent_button})'
 					)
 				return failure('AnyRouter did not receive the Linux.do OAuth callback')
 
