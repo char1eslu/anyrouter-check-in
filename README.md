@@ -13,7 +13,7 @@
 
 **维护开源不易，如果本项目帮助到了你，请帮忙点个 Star，谢谢!**
 
-AnyRouter 主站的 Linux.do 登录流程用于验证登录是否触发签到。只有站点明确返回签到确认时才记录成功。`checkin_enabled` 控制独立签到接口。
+AnyRouter 主站复用已配置的 session Cookie 调用新版独立签到接口 `/api/user/checkin`，签到前先核对账号身份。`checkin_enabled` 控制独立签到接口。
 
 ## 功能特性
 
@@ -30,7 +30,9 @@ AnyRouter 主站的 Linux.do 登录流程用于验证登录是否触发签到。
 
 ### 2. 获取账号信息
 
-AnyRouter 主站使用已绑定的 Linux.do 账号。将 AnyRouter 的用户 ID 填入 `api_user`，并按下文设置 `LINUXDO_STORAGE_STATE`。
+AnyRouter 主站可复用现有 session Cookie，将 Cookie 填入 `cookies`，用户 ID 填入 `api_user`。此方式不会重新发起 Linux.do 授权。
+
+未配置 Cookie 或个人访问令牌时，主站使用已绑定的 Linux.do 账号登录。将用户 ID 填入 `api_user`，并按下文设置 `LINUXDO_STORAGE_STATE`。
 
 若使用主站的独立签到接口，从站点的「安全与访问」获取个人访问令牌，授予读取个人资料（`profile:read`）和写入钱包（`wallet:write`）权限，并将令牌填入 `access_token`。
 
@@ -54,6 +56,7 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 [
   {
     "name": "AnyRouter 主账号",
+    "cookies": {"session": "<现有 session Cookie>"},
     "api_user": "<AnyRouter 用户 ID>"
   },
   {
@@ -69,7 +72,7 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 
 - `access_token`：AnyRouter 主站独立签到接口使用的个人访问令牌。站点关闭独立签到时，该账号会被记为跳过
 - `email` + `password`：AgentRouter 等服务商的浏览器登录方式
-- `cookies`：用于仍支持 Cookie 认证的自定义服务商
+- `cookies`：现有登录 Cookie，支持对象或 Cookie 字符串。AnyRouter 主站复用 Cookie 调用新版签到接口，过期时需更新 Cookie
 - `api_user`：AnyRouter 主站用于核对 Linux.do 登录后的身份，独立签到接口使用个人访问令牌时可选。Cookie 认证时用于请求头 `new-api-user`
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号

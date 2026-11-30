@@ -455,6 +455,7 @@ async def check_in_anyrouter(
 	context = None
 	before = None
 	token = (account.access_token or '').strip()
+	session_cookies = {} if token else parse_cookies(account.cookies)
 	login = None
 	storage_state = None
 
@@ -463,7 +464,7 @@ async def check_in_anyrouter(
 		return False, before, {'success': False, 'error': message}
 
 	try:
-		if not token:
+		if not token and not session_cookies:
 			if not account.api_user:
 				return failure('AnyRouter Linux.do login requires api_user to verify the account')
 			try:
@@ -482,6 +483,11 @@ async def check_in_anyrouter(
 
 		settings = load_browser_login_settings(account_name, account.provider, persist_profile=False)
 		context = await launch_login_context(settings, use_proxy=provider.use_proxy, storage_state=storage_state)
+		if session_cookies:
+			await context.add_cookies(
+				[{'name': name, 'value': value, 'url': origin} for name, value in session_cookies.items()]
+			)
+			print(f'[AUTH] {account_name}: Using existing session cookies with the new check-in endpoint')
 		page = await context.new_page()
 		await prepare_browser_page(page)
 		await page.goto(
@@ -493,11 +499,12 @@ async def check_in_anyrouter(
 			path: str, method: str = 'GET', token: str | None = None, data: dict | None = None
 		) -> tuple[int, dict]:
 			result = await page.evaluate(
-				"""async ({origin, path, method, token, data}) => {
+				"""async ({origin, path, method, token, data, apiUser, apiUserKey}) => {
 					const url = new URL(path, origin);
 					if (location.origin !== origin || url.origin !== origin) throw new Error('Unexpected origin');
 					const headers = {'Accept': 'application/json'};
 					if (token) headers.Authorization = `Bearer ${token}`;
+					if (apiUser) headers[apiUserKey] = String(apiUser);
 					if (data) headers['Content-Type'] = 'application/json';
 					const response = await fetch(url, {
 						method, headers, redirect: 'error', credentials: 'same-origin',
@@ -507,7 +514,15 @@ async def check_in_anyrouter(
 					const payload = await response.json().catch(() => null);
 					return {status: response.status, payload};
 				}""",
-				{'origin': origin, 'path': path, 'method': method, 'token': token, 'data': data},
+				{
+					'origin': origin,
+					'path': path,
+					'method': method,
+					'token': token,
+					'data': data,
+					'apiUser': account.api_user if session_cookies else None,
+					'apiUserKey': provider.api_user_key,
+				},
 			)
 			payload = result['payload']
 			return result['status'], payload if isinstance(payload, dict) else {}
@@ -516,14 +531,14 @@ async def check_in_anyrouter(
 		options = payload.get('data')
 		if status != 200 or payload.get('success') is not True or not isinstance(options, dict):
 			return failure(f'Could not read AnyRouter check-in status from /api/status (HTTP {status})')
-		if token:
+		if options.get('checkin_enabled') is True and options.get('turnstile_check') is True:
+			return failure('AnyRouter check-in requires interactive verification')
+		if token or session_cookies:
 			if options.get('checkin_enabled') is False:
 				print(f'[SKIP] {account_name}: AnyRouter disabled check-in (checkin_enabled=false)')
 				return None, None, None
 			if options.get('checkin_enabled') is not True:
 				return failure('AnyRouter /api/status did not specify checkin_enabled')
-			if options.get('turnstile_check') is True:
-				return failure('AnyRouter check-in requires interactive verification')
 		else:
 			client_id = options.get('linuxdo_client_id')
 			if options.get('linuxdo_oauth') is not True or not isinstance(client_id, str) or not client_id:
@@ -594,10 +609,11 @@ async def check_in_anyrouter(
 			return failure('AnyRouter account does not match the configured api_user')
 		if login is not None:
 			print(f'[INFO] {account_name}: AnyRouter Linux.do login verified via /api/user/self')
-			if login.get('checked_in') is not True:
-				return failure('AnyRouter Linux.do login returned no check-in confirmation')
-			print(f'[SUCCESS] {account_name}: AnyRouter confirmed check-in in the Linux.do OAuth callback')
-			return True, None, user_balance(profile)
+			if options.get('checkin_enabled') is not True:
+				if login.get('checked_in') is not True:
+					return failure('AnyRouter Linux.do login returned no check-in confirmation')
+				print(f'[SUCCESS] {account_name}: AnyRouter confirmed check-in in the Linux.do OAuth callback')
+				return True, None, user_balance(profile)
 
 		before = user_balance(profile)
 
