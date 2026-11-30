@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import ANY, AsyncMock, MagicMock
@@ -13,10 +14,16 @@ DUMMY_ACCESS_TOKEN = 'test-only'
 
 
 @pytest.fixture
-def browser(monkeypatch):
+def browser(monkeypatch, tmp_path):
 	monkeypatch.delenv('PROVIDERS', raising=False)
 	page = MagicMock(goto=AsyncMock(), evaluate=AsyncMock())
-	context = MagicMock(new_page=AsyncMock(return_value=page), add_cookies=AsyncMock(), close=AsyncMock())
+	context = MagicMock(
+		new_page=AsyncMock(return_value=page),
+		add_cookies=AsyncMock(),
+		cookies=AsyncMock(return_value=[]),
+		close=AsyncMock(),
+	)
+	monkeypatch.setattr(checkin, 'ANYROUTER_SESSION_DIR', tmp_path / 'sessions')
 	monkeypatch.setattr(checkin, 'launch_login_context', AsyncMock(return_value=context))
 	monkeypatch.setattr(checkin, 'prepare_browser_page', AsyncMock())
 	monkeypatch.setattr(checkin, 'wait_for_waf_ready', AsyncMock())
@@ -49,6 +56,124 @@ async def test_disabled_anyrouter_skips_without_using_personal_token_or_notifyin
 	assert page.evaluate.await_args.args[1]['path'] == '/api/status'
 	assert page.evaluate.await_args.args[1]['token'] is None
 	context.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first_checkin_succeeds', [True, False])
+async def test_renewal_reuses_encrypted_rotated_cookie_even_after_checkin_failure(
+	browser, capsys, first_checkin_succeeds
+):
+	page, context = browser
+	seed = 'test-only-refresh-seed'
+	account = AccountConfig(
+		cookies={'new_api_refresh': seed, 'new_api_has_session': '1'},
+		api_user='123',
+		access_token='expired-short-token',
+	)
+	responses = [
+		api_response({'checkin_enabled': True}),
+		api_response({'access_token': 'renewed-token-one', 'user': {'id': 123}}),
+		api_response({'id': 123, 'quota': 500000}),
+		api_response({'quota_awarded': 500000}, status=200 if first_checkin_succeeds else 500),
+	]
+	if first_checkin_succeeds:
+		responses.append(api_response({'id': 123, 'quota': 1000000}))
+	responses.extend(
+		[
+			api_response({'checkin_enabled': True}),
+			api_response({'access_token': 'renewed-token-two', 'user': {'id': 123}}),
+			api_response({'id': 123, 'quota': 1000000}),
+			api_response({'quota_awarded': 500000}),
+			api_response({'id': 123, 'quota': 1500000}),
+		]
+	)
+	page.evaluate.side_effect = responses
+	context.cookies.side_effect = [
+		[{'name': 'new_api_refresh', 'value': 'rotated-refresh-one'}],
+		[{'name': 'new_api_refresh', 'value': 'rotated-refresh-two'}],
+	]
+
+	first, _, _ = await checkin.check_in_account(account, 0, AppConfig.load_from_env())
+	assert first is first_checkin_succeeds
+	files = list(checkin.ANYROUTER_SESSION_DIR.glob('*.enc'))
+	assert len(files) == 1
+	assert b'rotated-refresh-one' not in files[0].read_bytes()
+	assert files[0].stat().st_mode & 0o777 == 0o600
+
+	second, _, _ = await checkin.check_in_account(account, 0, AppConfig.load_from_env())
+	assert second is True
+	assert [call.args[0][0]['value'] for call in context.add_cookies.await_args_list] == [
+		seed,
+		'rotated-refresh-one',
+	]
+	assert all(call.args[0][0]['path'] == '/api/user/auth' for call in context.add_cookies.await_args_list)
+	requests = [call.args[1] for call in page.evaluate.await_args_list]
+	assert sum(arg['path'] == '/api/user/auth/refresh' for arg in requests) == 2
+	assert sum(arg['path'] == '/api/user/checkin' for arg in requests) == 2
+	assert [arg['token'] for arg in requests if arg['path'] == '/api/user/checkin'] == [
+		'renewed-token-one',
+		'renewed-token-two',
+	]
+	page.expect_response.assert_not_called()
+	assert not list(checkin.ANYROUTER_SESSION_DIR.glob('*.tmp'))
+	output = capsys.readouterr().out
+	assert all(secret not in output for secret in (seed, 'rotated-refresh-one', 'renewed-token-one'))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+	'error', ['revoked', 'wrong_account', 'missing_token', 'no_rotation', 'timeout', 'write_failure']
+)
+async def test_failed_renewal_never_checks_in_or_retries(browser, monkeypatch, error):
+	page, context = browser
+	account = AccountConfig(cookies={'new_api_refresh': 'test-refresh-seed'}, api_user='123')
+	refresh_response = api_response({'access_token': 'renewed-token', 'user': {'id': 123}})
+	if error == 'revoked':
+		refresh_response = {'status': 401, 'payload': {'success': False, 'code': 'AUTH_SESSION_REVOKED'}}
+	elif error == 'wrong_account':
+		refresh_response = api_response({'access_token': 'renewed-token', 'user': {'id': 321}})
+	elif error == 'missing_token':
+		refresh_response = api_response({'user': {'id': 123}})
+	elif error == 'timeout':
+		refresh_response = TimeoutError()
+	elif error == 'write_failure':
+
+		def cannot_replace(self, target):
+			raise PermissionError('test-only write failure')
+
+		monkeypatch.setattr(Path, 'replace', cannot_replace)
+	page.evaluate.side_effect = [api_response({'checkin_enabled': True}), refresh_response]
+	context.cookies.return_value = [
+		{'name': 'new_api_refresh', 'value': 'test-refresh-seed' if error == 'no_rotation' else 'rotated-token'}
+	]
+
+	success, _, result = await checkin.check_in_account(account, 0, AppConfig.load_from_env())
+
+	assert success is False
+	assert result['success'] is False
+	assert [call.args[1]['path'] for call in page.evaluate.await_args_list] == [
+		'/api/status',
+		'/api/user/auth/refresh',
+	]
+	assert not list(checkin.ANYROUTER_SESSION_DIR.glob('*'))
+	context.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_renewal_cache_does_not_replay_initial_cookie(browser):
+	page, context = browser
+	account = AccountConfig(cookies={'new_api_refresh': 'test-refresh-seed'}, api_user='123')
+	checkin.ANYROUTER_SESSION_DIR.mkdir()
+	cache_file = checkin.ANYROUTER_SESSION_DIR / f'{checkin.hashlib.sha256(b"test-refresh-seed").hexdigest()}.enc'
+	cache_file.write_bytes(b'tampered-ciphertext')
+
+	success, _, result = await checkin.check_in_account(account, 0, AppConfig.load_from_env())
+
+	assert success is False
+	assert 'encrypted session cache is invalid' in result['error']
+	page.evaluate.assert_not_awaited()
+	context.new_page.assert_not_awaited()
+	assert cache_file.read_bytes() == b'tampered-ciphertext'
 
 
 @pytest.mark.asyncio

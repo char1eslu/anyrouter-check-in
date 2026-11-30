@@ -4,11 +4,13 @@ AnyRouter.top 自动签到脚本
 """
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
 import sys
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 if hasattr(sys.stdout, 'reconfigure'):
@@ -18,6 +20,7 @@ if hasattr(sys.stderr, 'reconfigure'):
 
 import httpx
 from cloakbrowser import launch_async
+from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
@@ -47,6 +50,7 @@ from utils.proxy import get_playwright_proxy, get_proxy_server
 load_dotenv()
 
 BALANCE_HASH_FILE = 'balance_hash.txt'
+ANYROUTER_SESSION_DIR = Path('.anyrouter_sessions')
 
 
 def load_balance_hash():
@@ -455,7 +459,11 @@ async def check_in_anyrouter(
 	context = None
 	before = None
 	token = (account.access_token or '').strip()
-	session_cookies = {} if token else parse_cookies(account.cookies)
+	session_cookies = parse_cookies(account.cookies)
+	refresh_seed = session_cookies.get('new_api_refresh')
+	refresh_value = refresh_seed
+	session_cipher = None
+	session_path = None
 	login = None
 	storage_state = None
 
@@ -464,6 +472,19 @@ async def check_in_anyrouter(
 		return False, before, {'success': False, 'error': message}
 
 	try:
+		if refresh_seed is not None:
+			if not isinstance(refresh_seed, str) or not refresh_seed.strip() or not account.api_user:
+				return failure('AnyRouter automatic renewal requires new_api_refresh and api_user')
+			key = hashlib.sha256(b'AnyRouter refresh cache\0' + refresh_seed.encode()).digest()
+			session_cipher = Fernet(base64.urlsafe_b64encode(key))
+			session_path = ANYROUTER_SESSION_DIR / f'{hashlib.sha256(refresh_seed.encode()).hexdigest()}.enc'
+			if session_path.exists():
+				try:
+					refresh_value = session_cipher.decrypt(session_path.read_bytes()).decode()
+				except (InvalidToken, UnicodeError):
+					return failure('AnyRouter encrypted session cache is invalid; export a new refresh Cookie')
+		elif token:
+			session_cookies = {}
 		if not token and not session_cookies:
 			if not account.api_user:
 				return failure('AnyRouter Linux.do login requires api_user to verify the account')
@@ -483,9 +504,14 @@ async def check_in_anyrouter(
 
 		settings = load_browser_login_settings(account_name, account.provider, persist_profile=False)
 		context = await launch_login_context(settings, use_proxy=provider.use_proxy, storage_state=storage_state)
-		if session_cookies:
+		bootstrap_cookies = {
+			name: value
+			for name, value in session_cookies.items()
+			if refresh_seed is None or name not in ('new_api_refresh', 'new_api_has_session')
+		}
+		if bootstrap_cookies:
 			await context.add_cookies(
-				[{'name': name, 'value': value, 'url': origin} for name, value in session_cookies.items()]
+				[{'name': name, 'value': value, 'url': origin} for name, value in bootstrap_cookies.items()]
 			)
 			print(f'[AUTH] {account_name}: Using existing session cookies with the new check-in endpoint')
 		page = await context.new_page()
@@ -539,6 +565,52 @@ async def check_in_anyrouter(
 				return None, None, None
 			if options.get('checkin_enabled') is not True:
 				return failure('AnyRouter /api/status did not specify checkin_enabled')
+			if refresh_seed is not None:
+				# The SPA must not rotate this Cookie outside the controlled refresh request.
+				await page.goto(f'{origin}/api/status', wait_until='domcontentloaded', timeout=settings.wait_timeout_ms)
+				await context.add_cookies(
+					[
+						{
+							'name': 'new_api_refresh',
+							'value': refresh_value,
+							'domain': 'anyrouter.top',
+							'path': '/api/user/auth',
+							'secure': True,
+							'httpOnly': True,
+							'sameSite': 'Strict',
+						}
+					]
+				)
+				status, payload = await request('/api/user/auth/refresh', 'POST')
+				refreshed = payload.get('data')
+				if status != 200 or payload.get('success') is not True or not isinstance(refreshed, dict):
+					code = payload.get('code')
+					detail = f', code={code}' if isinstance(code, str) and code else ''
+					return failure(
+						f'AnyRouter session renewal failed (HTTP {status}{detail}); export a new refresh Cookie'
+					)
+				renewed_token = refreshed.get('access_token')
+				user = refreshed.get('user')
+				if not isinstance(renewed_token, str) or not renewed_token or not isinstance(user, dict):
+					return failure('AnyRouter renewal did not return a login session')
+				token = renewed_token
+				if str(user.get('id')) != str(account.api_user):
+					return failure('AnyRouter renewed session does not match the configured api_user')
+				cookies = await context.cookies([f'{origin}/api/user/auth/refresh'])
+				rotated = next((cookie['value'] for cookie in cookies if cookie['name'] == 'new_api_refresh'), None)
+				if not isinstance(rotated, str) or not rotated or rotated == refresh_value:
+					return failure('AnyRouter renewal did not rotate the refresh Cookie')
+				assert session_cipher is not None and session_path is not None
+				session_path.parent.mkdir(parents=True, exist_ok=True)
+				temporary = session_path.with_suffix('.tmp')
+				try:
+					with temporary.open('wb') as session_file:
+						os.chmod(temporary, 0o600)
+						session_file.write(session_cipher.encrypt(rotated.encode()))
+					temporary.replace(session_path)
+				finally:
+					temporary.unlink(missing_ok=True)
+				print(f'[AUTH] {account_name}: Session renewed; rotated refresh Cookie saved encrypted')
 		else:
 			client_id = options.get('linuxdo_client_id')
 			if options.get('linuxdo_oauth') is not True or not isinstance(client_id, str) or not client_id:

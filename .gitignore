@@ -10,6 +10,7 @@ coverage.xml
 htmlcov
 balance_hash.txt
 .browser_profiles
+.anyrouter_sessions
 checkin_screenshots
 .linuxdo-storage-state.b64
 

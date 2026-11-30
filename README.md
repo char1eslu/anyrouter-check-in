@@ -30,7 +30,13 @@ AnyRouter 主站的新版独立签到接口为 `/api/user/checkin`，签到前�
 
 ### 2. 获取账号信息
 
-复用 AnyRouter 新版网页登录会话时，将网页请求中 `Authorization: Bearer ...` 后的令牌填入 `access_token`。它是登录会话令牌，无需另建个人访问令牌，但会较快过期。旧版名为 `session` 的 Cookie 不能替代该令牌；新版用于续期的 Cookie 名为 `new_api_refresh`，会在续期时轮换，本脚本不自动续期或回写它。
+复用 AnyRouter 新版网页登录会话并自动续期时，将 Cookie `new_api_refresh` 填入 `cookies`，用户 ID 填入 `api_user`，无需填写短期 `access_token`。每次运行先调用 `/api/user/auth/refresh` 取得新 Bearer 令牌，再核对账号并调用签到接口。旧版名为 `session` 的 Cookie 不能替代新版刷新 Cookie。
+
+轮换后的刷新 Cookie 加密保存在 `.anyrouter_sessions/`，Actions 在运行结束时保存密文缓存；即使后续签到失败，也会保存已完成的轮换。加密密钥从 Secret 中的初始刷新 Cookie 派生，缓存不保存明文凭据。配置中的初始值保持不变，后续运行使用缓存中的最新值。
+
+刷新会话需要由自动任务独占，不要让 Chrome 和 Actions 继续使用同一条刷新链。导出后，仅在 Chrome 删除这条 `new_api_refresh` Cookie 并重新登录网页，不要点击“退出登录”撤销已交给任务的服务端会话。会话到达服务端有效期、被撤销或密文缓存丢失时，需要重新导出并更新 Secret。
+
+如果只需使用一次短期网页登录会话或个人访问令牌，将不含 `Bearer ` 前缀的令牌填入 `access_token`；该方式不续期。
 
 已配置的 `cookies` 仍会携带到主站，由服务器验证，不会自动改走 Linux.do 登录。认证失败时日志显示 HTTP 状态和服务端错误码，并停止签到。
 
@@ -58,7 +64,7 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 [
   {
     "name": "AnyRouter 主账号",
-    "access_token": "<网页登录会话 Bearer 令牌，或个人访问令牌>",
+    "cookies": {"new_api_refresh": "<新版刷新 Cookie>"},
     "api_user": "<AnyRouter 用户 ID>"
   },
   {
@@ -74,8 +80,8 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 
 - `access_token`：AnyRouter 主站独立签到接口使用的网页登录会话 Bearer 令牌或个人访问令牌，不含 `Bearer ` 前缀。站点关闭独立签到时，该账号会被记为跳过
 - `email` + `password`：AgentRouter 等服务商的浏览器登录方式
-- `cookies`：登录 Cookie，支持对象或 Cookie 字符串。服务器必须仍接受该 Cookie 认证；AnyRouter 新版主站不接受旧 `session` Cookie
-- `api_user`：AnyRouter 主站用于核对 Linux.do 登录后的身份，独立签到接口使用个人访问令牌时可选。Cookie 认证时用于请求头 `new-api-user`
+- `cookies`：登录 Cookie，支持对象或 Cookie 字符串。AnyRouter 主站配置 `new_api_refresh` 时启用自动续期，优先于 `access_token`；旧 `session` Cookie 无法通过新版认证
+- `api_user`：AnyRouter 主站自动续期和 Linux.do 登录时必填，用于核对账号身份。独立配置 `access_token` 时可选。Cookie 认证时用于请求头 `new-api-user`
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 - `auth_type` (可选)：AgentRouter 使用 Linux.do 授权登录时填写 `linuxdo_oauth`
@@ -146,6 +152,7 @@ AgentRouter 在 GitHub 托管 runner 上通常仍需要 `PROXY_SUBSCRIPTION_URL`
 
 - 脚本每 6 小时触发一次，实际开始时间取决于 GitHub Actions 调度
 - 你也可以随时手动触发签到
+- 运行使用默认分支；手动运行时也选择默认分支。会话缓存按分支隔离，工作流串行执行，避免不同分支或并发任务覆盖刷新状态
 
 ## 注意事项
 
