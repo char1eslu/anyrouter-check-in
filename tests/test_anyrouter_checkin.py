@@ -118,7 +118,13 @@ async def test_existing_session_uses_new_checkin_without_linuxdo(browser, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('profile_response', [api_response(status=401, success=False), api_response({'id': 321})])
+@pytest.mark.parametrize(
+	'profile_response',
+	[
+		{'status': 401, 'payload': {'success': False, 'code': 'AUTH_UNAUTHORIZED'}},
+		api_response({'id': 321}),
+	],
+)
 @pytest.mark.parametrize('use_session', [False, True])
 async def test_unverified_account_does_not_attempt_checkin(browser, profile_response, use_session):
 	page, _ = browser
@@ -133,6 +139,8 @@ async def test_unverified_account_does_not_attempt_checkin(browser, profile_resp
 
 	assert success is False
 	assert result['success'] is False
+	if profile_response['status'] == 401:
+		assert 'code=AUTH_UNAUTHORIZED' in result['error']
 	assert all(call.args[1]['method'] == 'GET' for call in page.evaluate.await_args_list)
 
 

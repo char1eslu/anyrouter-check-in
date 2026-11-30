@@ -604,7 +604,9 @@ async def check_in_anyrouter(
 			or not isinstance(profile, dict)
 			or not profile.get('id')
 		):
-			return failure(f'AnyRouter could not verify the account via /api/user/self (HTTP {status})')
+			code = payload.get('code')
+			detail = f', code={code}' if isinstance(code, str) and code else ''
+			return failure(f'AnyRouter could not verify the account via /api/user/self (HTTP {status}{detail})')
 		if account.api_user and str(profile['id']) != str(account.api_user):
 			return failure('AnyRouter account does not match the configured api_user')
 		if login is not None:
