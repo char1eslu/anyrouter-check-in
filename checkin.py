@@ -434,11 +434,13 @@ def format_check_in_notification(detail: dict) -> str:
 	has_reward = detail['check_in_reward'] != 0
 	has_usage = detail['usage_increase'] != 0
 
-	if has_reward or has_usage:
+	if has_reward or has_usage or detail['balance_change'] != 0:
 		lines.append('  ━━━━━━━━━━━━━━━━━━━━')
 
 		if not has_reward and has_usage:
 			lines.append('  今日已签到（期间有使用）')
+		elif not has_reward:
+			lines.append('  今日已签到')
 
 		if has_reward:
 			lines.append(f'  签到获得: +${detail["check_in_reward"]:.2f}')

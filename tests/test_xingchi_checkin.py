@@ -176,7 +176,8 @@ def test_invalid_xingchi_configuration_is_rejected(monkeypatch, value):
 
 
 @pytest.mark.asyncio
-async def test_main_reports_real_reward_without_fabricated_usage(account, monkeypatch, capsys):
+@pytest.mark.parametrize('reward', [0, 300])
+async def test_main_reports_real_reward_without_fabricated_usage(account, monkeypatch, capsys, reward):
 	monkeypatch.setattr(checkin, 'load_accounts_config', lambda: [account])
 	monkeypatch.setattr(checkin, 'load_balance_hash', lambda: None)
 	monkeypatch.setattr(checkin, 'save_balance_hash', lambda value: None)
@@ -186,7 +187,7 @@ async def test_main_reports_real_reward_without_fabricated_usage(account, monkey
 		return (
 			True,
 			{'success': True, 'quota': 100, 'used_quota': 0},
-			{'success': True, 'quota': 390, 'used_quota': 0, 'check_in_reward': 300},
+			{'success': True, 'quota': 390, 'used_quota': 0, 'check_in_reward': reward},
 		)
 
 	monkeypatch.setattr(checkin, 'check_in_xingchi', result)
@@ -194,9 +195,10 @@ async def test_main_reports_real_reward_without_fabricated_usage(account, monkey
 		await checkin.main()
 	assert exc.value.code == 0
 	output = capsys.readouterr().out
-	assert '签到获得: +$300.00' in output
+	assert ('签到获得: +$300.00' in output) is bool(reward)
 	assert '余额变化: +$290.00' in output
 	assert '累计消耗' not in output
+	assert '无变化' not in output
 
 
 @pytest.mark.asyncio

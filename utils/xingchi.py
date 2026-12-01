@@ -109,4 +109,6 @@ async def check_in_xingchi(account: AccountConfig, account_name: str, session_di
 				print(f'[WARN] {account_name}: Post-check-in balance unavailable ({type(exc).__name__})')
 				return True, before, None
 	except Exception as exc:
-		return failure(f'Xingchi request or session cache failed ({type(exc).__name__})')
+		return failure(
+			f'Xingchi request or session cache failed ({type(exc).__name__}); export a new session if renewal was interrupted'
+		)
