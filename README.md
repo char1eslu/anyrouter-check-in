@@ -1,5 +1,7 @@
 # Any Router 多账号自动签到
 
+> 自动签到已迁移到 [API Perks](https://github.com/char1eslu/api-perks)，由 Oracle 执行。手动测试请使用 [API Perks Actions](https://github.com/char1eslu/api-perks/actions/workflows/checkin.yml)。以下内容保留为旧版说明。
+
 [![GitHub Actions](https://github.com/millylee/anyrouter-check-in/workflows/PR%20Quality%20Checks/badge.svg)](https://github.com/millylee/anyrouter-check-in/actions)
 [![codecov](https://codecov.io/gh/millylee/anyrouter-check-in/branch/main/graph/badge.svg)](https://codecov.io/gh/millylee/anyrouter-check-in)
 [![pre-commit.ci status](https://results.pre-commit.ci/badge/github/millylee/anyrouter-check-in/main.svg)](https://results.pre-commit.ci/latest/github/millylee/anyrouter-check-in/main)
