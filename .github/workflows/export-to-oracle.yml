@@ -25,8 +25,6 @@ jobs:
       env:
         ANYROUTER_ACCOUNTS: ${{ secrets.ANYROUTER_ACCOUNTS }}
         XINGCHI_ACCOUNTS: ${{ secrets.XINGCHI_ACCOUNTS }}
-        LINUXDO_STORAGE_STATE: ${{ secrets.LINUXDO_STORAGE_STATE }}
-        PROVIDERS: ${{ secrets.PROVIDERS }}
       run: |
         python -m pip -q install cryptography
         python - <<'PYTHON'
@@ -36,7 +34,7 @@ jobs:
         from cryptography.hazmat.primitives import serialization, hashes
         from cryptography.hazmat.primitives.asymmetric import padding
         public = serialization.load_pem_public_key('-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAneTROSBTNKc/b3z5yvjJ\n4VCmlPjt+DtCXXUJCjZ9msCKnjW293ZCLG2JscRdJviRHS4vjih0LAgZpsvVdNYb\nWcnqXxvABqHEpIBBZHcGMdu9yz3AZeU6P/MvGkwuULnzTC0p0vhOvWT933aYABwH\nY3gquoez4MaEZgS3jADgBM8PE3XGq5Tmd5wIi0xoWQMR7ldNnnLC8cJAgO8kmE39\nnFvzCgOxHDxim5IUneJyN+R/9w6XIUHEwKQKPXYx3w7FvCMiw7CwmVvfy5uN+lN+\nSnS/zPIOWYlc9vazaXl6Hnk+FVmIM5Idhlw5DEbkOZVapwmjH0qr8vjjQ7nN2N9x\nZsFnEkzAcOCMDIIzsr0CNJmGlC+POVtDvBtxdAV4Z2SFUFe28Dx1GbpbBie6LdRL\nQKMq8GTW6pAFTerraH9XMUggPIDXUmb8AL4JXdfWW0azKaGzzbpEhNtA6agczRRZ\nZI5PlHWeKJ1nMpR/ffdXAg7/LBAJy9jgq5oHUmu+w7GxAgMBAAE=\n-----END PUBLIC KEY-----\n'.encode())
-        data = {'environment': {key: os.environ[key] for key in ('ANYROUTER_ACCOUNTS', 'XINGCHI_ACCOUNTS', 'LINUXDO_STORAGE_STATE', 'PROVIDERS') if os.environ.get(key)}, 'sessions': {p.name: base64.b64encode(p.read_bytes()).decode() for p in Path('.anyrouter_sessions').glob('*.enc')}}
+        data = {'environment': {key: os.environ[key] for key in ('ANYROUTER_ACCOUNTS', 'XINGCHI_ACCOUNTS') if os.environ.get(key)}, 'sessions': {p.name: base64.b64encode(p.read_bytes()).decode() for p in Path('.anyrouter_sessions').glob('*.enc')}}
         assert data['environment'].get('ANYROUTER_ACCOUNTS') and data['environment'].get('XINGCHI_ACCOUNTS') and len(data['sessions']) >= 2
         key = Fernet.generate_key()
         sealed_key = public.encrypt(key, padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
