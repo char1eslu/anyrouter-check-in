@@ -7,7 +7,7 @@
 [![Code style: ruff](https://img.shields.io/badge/code%20style-ruff-000000.svg)](https://github.com/astral-sh/ruff)
 [![License](https://img.shields.io/github/license/millylee/anyrouter-check-in)](LICENSE)
 
-多平台多账号自动签到，理论上支持所有 NewAPI、OneAPI 平台，目前内置支持 Any Router 与 Agent Router，其它可根据文档进行摸索配置。
+多平台多账号自动签到，支持 Any Router、Agent Router 与星驰 API（Sub2API），其它 NewAPI、OneAPI 平台可根据文档配置。
 
 推荐搭配使用[Auo](https://github.com/millylee/auo)，支持任意 Claude Code Token 切换的工具。
 
@@ -91,6 +91,28 @@ AgentRouter 使用邮箱密码或 Linux.do 授权。其他服务商的认证方�
 - 如果未提供 `provider` 字段，默认使用 `anyrouter`（向后兼容）
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
+
+### 星驰 API（Sub2API）
+
+在同一个 `production` 环境中新增 Secret `XINGCHI_ACCOUNTS`，原有的 `ANYROUTER_ACCOUNTS` 保持不变。可同时运行两个平台，也可以只配置星驰。
+
+```json
+[
+  {
+    "name": "星驰主账号",
+    "api_user": "<星驰用户 ID>",
+    "refresh_token": "<星驰网页登录的 refresh_token>"
+  }
+]
+```
+
+`api_user` 是网页本地存储 `auth_user` 中的 `id`，`refresh_token` 是同次登录的刷新令牌。它们不是模型 API Key，也不需要邮箱密码。登录页开启 Turnstile，先在浏览器正常登录，再导出会话。
+
+每次运行通过 `/api/v1/auth/refresh` 续期并立即将最新会话加密写入现有 `.anyrouter_sessions/` 缓存，再核对用户身份、读取 `/api/v1/user/checkin`，仅在 `claimed_today=false` 时领取。初始 Secret 保持不变；后续以密文缓存中的最新刷新令牌为准。余额按星驰原始金额展示，奖励按签到接口返回的 `amount` 记录，不按余额差额猜测，也不伪造累计消耗。
+
+刷新令牌会被轮换，浏览器和 Actions 不能持续共用同一条刷新链。导出给自动任务后，在 Chrome 仅移除该站点本地存储中的 `refresh_token`，然后重新登录以获得独立网页会话；不要点击“退出登录”或“退出全部设备”撤销任务会话。密文缓存丢失、会话撤销，或刷新响应丢失、缓存写入失败时，需要重新导出并更新 Secret；程序不会重复提交已经消费的令牌。
+
+星驰按北京时间每天 00:00 重置，程序以网站返回的签到状态为准。现有 `0 */6 * * *` 使用 UTC，对应北京时间 02、08、14、20 点，德国冬令时 01、07、13、19 点。GitHub 定时可能延迟，也可手动运行。
 
 ### 配置 Linux.do 登录态
 

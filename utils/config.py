@@ -157,6 +157,7 @@ class AccountConfig:
 	password: str | None = None
 	auth_type: Literal['linuxdo_oauth'] | None = None
 	access_token: str | None = field(default=None, repr=False)
+	refresh_token: str | None = field(default=None, repr=False)
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
@@ -173,6 +174,7 @@ class AccountConfig:
 			password=data.get('password'),
 			auth_type=data.get('auth_type'),
 			access_token=data.get('access_token'),
+			refresh_token=data.get('refresh_token'),
 		)
 
 	def has_login_credentials(self) -> bool:
@@ -189,23 +191,28 @@ class AccountConfig:
 
 def load_accounts_config() -> list[AccountConfig] | None:
 	"""从环境变量加载账号配置"""
-	accounts_str = os.getenv('ANYROUTER_ACCOUNTS')
-	if not accounts_str:
-		print('ERROR: ANYROUTER_ACCOUNTS environment variable not found')
+	accounts_str = os.getenv('ANYROUTER_ACCOUNTS', '')
+	xingchi_str = os.getenv('XINGCHI_ACCOUNTS', '')
+	if not accounts_str and not xingchi_str:
+		print('ERROR: ANYROUTER_ACCOUNTS or XINGCHI_ACCOUNTS environment variable not found')
 		return None
 
 	try:
-		accounts_data = json.loads(accounts_str)
+		accounts_data = json.loads(accounts_str or '[]')
+		xingchi_data = json.loads(xingchi_str or '[]')
+		if not isinstance(accounts_data, list) or not isinstance(xingchi_data, list):
+			print('ERROR: Account configuration must use array format [{}]')
+			return None
+		if any(not isinstance(account, dict) for account in xingchi_data):
+			print('ERROR: XINGCHI_ACCOUNTS entries must be objects')
+			return None
+		accounts_data.extend({**account, 'provider': 'xingchi'} for account in xingchi_data)
 	except json.JSONDecodeError as e:
-		print(f'ERROR: ANYROUTER_ACCOUNTS JSON 解析失败: {e}')
+		print(f'ERROR: Account configuration JSON 解析失败: {e.msg}')
 		print('HINT: 常见原因 - 末尾多余逗号、使用了单引号、包含注释、或换行格式问题')
 		return None
 
 	try:
-		if not isinstance(accounts_data, list):
-			print('ERROR: Account configuration must use array format [{}]')
-			return None
-
 		accounts = []
 		for i, account_dict in enumerate(accounts_data):
 			if not isinstance(account_dict, dict):
@@ -213,6 +220,13 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				return None
 
 			provider = account_dict.get('provider', 'anyrouter')
+			if provider == 'xingchi':
+				refresh_token = account_dict.get('refresh_token')
+				if not isinstance(refresh_token, str) or not refresh_token.strip() or not account_dict.get('api_user'):
+					print(f'ERROR: Account {i + 1} Xingchi requires refresh_token and api_user')
+					return None
+				accounts.append(AccountConfig.from_dict(account_dict, i))
+				continue
 			auth_type = account_dict.get('auth_type')
 			if auth_type not in (None, 'linuxdo_oauth'):
 				print(f'ERROR: Account {i + 1} has unsupported auth_type: {auth_type}')
