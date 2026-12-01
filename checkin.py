@@ -46,6 +46,7 @@ from utils.config import AccountConfig, AppConfig, ProviderConfig, load_accounts
 from utils.debug import debug_print, is_debug_enabled
 from utils.notify import notify
 from utils.proxy import get_playwright_proxy, get_proxy_server
+from utils.xingchi import check_in_xingchi
 
 load_dotenv()
 
@@ -419,13 +420,15 @@ def execute_check_in(client, account_name: str, provider_config, headers: dict):
 
 def format_check_in_notification(detail: dict) -> str:
 	"""格式化签到通知消息"""
+	usage_before = f'  |  累计消耗: ${detail["before_used"]:.2f}' if detail.get('tracks_usage', True) else ''
+	usage_after = f'  |  累计消耗: ${detail["after_used"]:.2f}' if detail.get('tracks_usage', True) else ''
 	lines = [
 		f'[CHECK-IN] {detail["name"]}',
 		'  ━━━━━━━━━━━━━━━━━━━━',
 		'  签到前',
-		f'     余额: ${detail["before_quota"]:.2f}  |  累计消耗: ${detail["before_used"]:.2f}',
+		f'     余额: ${detail["before_quota"]:.2f}{usage_before}',
 		'  签到后',
-		f'     余额: ${detail["after_quota"]:.2f}  |  累计消耗: ${detail["after_used"]:.2f}',
+		f'     余额: ${detail["after_quota"]:.2f}{usage_after}',
 	]
 
 	has_reward = detail['check_in_reward'] != 0
@@ -723,6 +726,8 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	"""为单个账号执行签到操作"""
 	account_name = account.get_display_name(account_index)
 	print(f'\n[PROCESSING] Starting to process {account_name}')
+	if account.provider == 'xingchi':
+		return await check_in_xingchi(account, account_name, ANYROUTER_SESSION_DIR)
 
 	provider_config = app_config.get_provider(account.provider)
 	if not provider_config:
@@ -955,12 +960,13 @@ async def main():
 					total_before = before_quota + before_used
 					total_after = after_quota + after_used
 
-					check_in_reward = total_after - total_before
+					check_in_reward = user_info_after.get('check_in_reward', total_after - total_before)
 					usage_increase = after_used - before_used
 					balance_change = after_quota - before_quota
 
 					account_check_in_details[account_key] = {
 						'name': account.get_display_name(i),
+						'tracks_usage': account.provider != 'xingchi',
 						'before_quota': before_quota,
 						'before_used': before_used,
 						'after_quota': after_quota,
